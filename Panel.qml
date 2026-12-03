@@ -202,7 +202,10 @@ Panel {
                 console.log("IDLE: System is sleepable. Starting countdown:", root.idleCountdown)
               } else {
                 if (isTyping) {
-                  root.idleCountdown = 60; // pause and give 60s to type password
+                  // Pause, and leave at least 60s to type the password. Never shorten the
+                  // countdown: the lock starts a fingerprint scan straight away, so a reset to a
+                  // flat 60 turned a 30 min idle setting into suspend ~90s after every lock.
+                  root.idleCountdown = Math.max(root.idleCountdown, 60);
                 } else {
                   root.idleCountdown -= 5;
                 }
@@ -217,7 +220,16 @@ Panel {
                   else if (root.idleAction === "poweroff") cmd = "systemctl poweroff"
                   if (cmd !== "") {
                     console.log("IDLE EXECUTING:", cmd)
-                    idleActionProc.command = ["bash", "-c", cmd]
+                    // An idle action is automatic, so it backs off while anything holds a blocking
+                    // inhibitor on it (keep-awake/caffeine tools, players). block-weak counts too:
+                    // logind lets the owning user override those, which suits a suspend asked for
+                    // by hand, not one the idle timer decides. systemctl's own check sees only block.
+                    var what = root.idleAction === "poweroff" ? "shutdown" : "sleep"
+                    var guard = "for m in block block-weak; do"
+                      + " held=$(systemd-inhibit --list --what=" + what + " --mode=$m --no-legend 2>/dev/null);"
+                      + " if [ -n \"$held\" ]; then echo \"held off by inhibitor: $held\"; exit 0; fi;"
+                      + " done; "
+                    idleActionProc.command = ["bash", "-c", guard + cmd]
                     idleActionProc.running = true
                   }
                   
@@ -243,7 +255,10 @@ Panel {
     onTriggered: { console.log("IDLE DEBUG - State:", root.currentStateKey, "Mins:", root.idleSleepMins, "Countdown:", root.idleCountdown); idleStatusProc.running = true }
   }
 
-  Process { id: idleActionProc }
+  Process {
+    id: idleActionProc
+    stdout: SplitParser { onRead: function(line) { console.log("IDLE:", line) } }
+  }
 
   // ── IPC handlers ──
   IpcHandler {
