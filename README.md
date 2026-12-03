@@ -107,6 +107,7 @@ To ensure maximum hardware compatibility, the plugin ships with highly robust, f
   - **AC Power:** Sleeps after `30` minutes of inactivity.
   - **Battery High:** Sleeps after `15` minutes.
   - **Battery Low:** Sleeps after `5` minutes.
+  - Idle sleep backs off while an application holds a blocking sleep inhibitor (`block` or `block-weak`), such as a keep-awake toggle or a video player. See them with `systemd-inhibit --list`. Suspend from the menu still works.
 - **Lid Close:** Defaulted to `suspend` across all three states.
 - **Battery Limit:** `100%` (Stock behavior). For laptop health, we recommend `80%`.
 
