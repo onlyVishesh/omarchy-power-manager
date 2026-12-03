@@ -202,7 +202,10 @@ Panel {
                 console.log("IDLE: System is sleepable. Starting countdown:", root.idleCountdown)
               } else {
                 if (isTyping) {
-                  root.idleCountdown = 60; // pause and give 60s to type password
+                  // Pause, and leave at least 60s to type the password. Never shorten the
+                  // countdown: the lock starts a fingerprint scan straight away, so a reset to a
+                  // flat 60 turned a 30 min idle setting into suspend ~90s after every lock.
+                  root.idleCountdown = Math.max(root.idleCountdown, 60);
                 } else {
                   root.idleCountdown -= 5;
                 }
