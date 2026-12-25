@@ -380,8 +380,15 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     fontSize: Style.bar.iconFont
-    horizontalMargin: (root.config && root.config.appearance && root.config.appearance.showPercentage !== false) ? 6.0 : 8.5
-    text: ((root.config && root.config.appearance && root.config.appearance.showPercentage !== false && UPower.displayDevice.percentage * 100 > 0) ? Math.round(UPower.displayDevice.percentage * 100) + "% " : "") + (Model.batteryIcon(UPower.displayDevice, UPower.onBattery, root.upowerStates) || "󰂄")
+    readonly property bool showBarPercentage: !vertical && !!root.config && !!root.config.appearance
+                                              && root.config.appearance.showPercentage !== false
+    horizontalMargin: showBarPercentage ? 6.0 : 8.5
+    text: {
+      const icon = Model.batteryIcon(UPower.displayDevice, UPower.onBattery, root.upowerStates) || "󰂄"
+      const device = UPower.displayDevice
+      return showBarPercentage && device && device.percentage > 0
+        ? Math.round(device.percentage * 100) + "% " + icon : icon
+    }
     onPressed: function(btn) { root.openedFromMenu = false; root.toggle() }
   }
 
