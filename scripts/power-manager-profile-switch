@@ -16,6 +16,17 @@ if [ -z "$CONFIG_FILE" ]; then
     done
 fi
 
+# Apply Settings and udev share one per-boot record. Lock before sampling
+# supplies so concurrent workers cannot apply stale snapshots out of order.
+PROFILE_STATE=""
+if (( EUID == 0 )); then
+    RUNTIME_DIR="/run/omarchy-power-manager"
+    mkdir -p -m 0700 "$RUNTIME_DIR"
+    exec 9>"$RUNTIME_DIR/profile.lock"
+    flock -w 15 9
+    PROFILE_STATE="$RUNTIME_DIR/profile"
+fi
+
 PREV="none"
 if command -v powerprofilesctl >/dev/null 2>&1; then PREV=$(powerprofilesctl get 2>/dev/null || echo "none"); fi
 NEW_PROF="balanced"; REASON="default"
@@ -38,6 +49,8 @@ BAT_COUNT=0; BAT_CAP_SUM=0; BAT_PRESENT=false
 if [ -d "$PSY_PATH" ]; then
     for supply in "$PSY_PATH"/*; do
         [ -d "$supply" ] || continue
+        # Peripheral batteries must not move the laptop across its low threshold.
+        if [[ -r "$supply/scope" && $(cat "$supply/scope" 2>/dev/null) == Device ]]; then continue; fi
         is_bat=false
         type=$(cat "$supply/type" 2>/dev/null || true)
         if [ "$type" = "Battery" ] || [[ "$(basename "$supply")" =~ ^BAT[0-9]+ ]]; then is_bat=true; fi
@@ -74,6 +87,7 @@ if ! [[ "$BAT_THRESH" =~ ^[0-9]+$ ]]; then BAT_THRESH=30; fi
 
 NEW_BRIGHT=""; STATE_KEY="ac"
 if [ "$ENABLED" = "false" ]; then
+    if [[ -n "$PROFILE_STATE" ]]; then rm -f "$PROFILE_STATE"; fi
     NEW_PROF="$PREV"; REASON="disabled"; STATE_KEY="ac"
 else
     if [ "$AC_ONLINE" = "true" ] || [ "$BAT_PRESENT" = "false" ]; then
@@ -89,14 +103,29 @@ fi
 if [ -z "$NEW_PROF" ] || [ "$NEW_PROF" = "null" ]; then NEW_PROF="balanced"; fi
 
 if [ "$ENABLED" = "true" ]; then
-    # PROFILE SWITCH
-    if [ "$NEW_PROF" != "none" ]; then
+    # Only deduplicate udev events. An explicit Apply must always take effect.
+    PROFILE_KEY="$STATE_KEY:$NEW_PROF"
+    if [[ ${SUBSYSTEM:-} == power_supply && ${ACTION:-} == change &&
+          -f "$PROFILE_STATE" && $(<"$PROFILE_STATE") == "$PROFILE_KEY" ]]; then
+        NEW_PROF="$PREV"
+        REASON="unchanged"
+    elif [[ "$NEW_PROF" == none ]]; then
+        if [[ -n "$PROFILE_STATE" ]]; then rm -f "$PROFILE_STATE"; fi
+    else
+        applied=false
         if command -v powerprofilesctl >/dev/null 2>&1; then
-            powerprofilesctl set "$NEW_PROF" 2>/dev/null || true
+            powerprofilesctl set "$NEW_PROF" 2>/dev/null && applied=true
         elif command -v omarchy-powerprofiles-set >/dev/null 2>&1; then
-            omarchy-powerprofiles-set autodetect "$NEW_PROF" 2>/dev/null || true
+            omarchy-powerprofiles-set autodetect "$NEW_PROF" 2>/dev/null && applied=true
         fi
-        
+        if [[ -n "$PROFILE_STATE" ]]; then
+            if [[ "$applied" == true ]]; then
+                printf '%s\n' "$PROFILE_KEY" > "$PROFILE_STATE"
+            else
+                rm -f "$PROFILE_STATE"
+            fi
+        fi
+
         STATE_DIRS=()
         if [ -n "${XDG_STATE_HOME:-}" ]; then STATE_DIRS+=("$XDG_STATE_HOME/omarchy/powerprofiles"); fi
         if [ -n "${HOME:-}" ]; then STATE_DIRS+=("$HOME/.local/state/omarchy/powerprofiles"); fi
