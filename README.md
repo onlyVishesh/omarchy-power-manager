@@ -60,9 +60,9 @@ Unlike generic power scripts, Omarchy Power Manager features **dynamic hardware 
 ## 📦 Installation & Setup
 
 ### Option 1: Omarchy CLI (Recommended)
-This plugin is available on the Omarchy Plugin Marketplace. Install it directly via the shell:
+Install and enable the plugin using its Git repository URL:
 ```bash
-omarchy plugin install onlyvishesh.power-manager
+omarchy plugin add https://github.com/onlyVishesh/omarchy-power-manager.git --enable
 ```
 After installation, you **must** initialize the backend services to enable advanced power features (like charge limits and lid actions). Run the included installer script:
 ```bash

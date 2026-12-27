@@ -39,6 +39,17 @@ ShellRoot {
     running: true
     onTriggered: {
       if (!test.first || test.first.config.enabled !== false) throw new Error("Fixture was not loaded")
+      var button = test.first.children.find(item => "showBarPercentage" in item)
+      if (!button || !button.showBarPercentage) throw new Error("Missing horizontal percentage")
+      for (var edge of ["left", "right"]) {
+        fakeBar.position = edge
+        fakeBar.vertical = true
+        if (button.showBarPercentage || !button.text || button.text.includes("%"))
+          throw new Error("Expected an icon alone on the " + edge + " bar")
+      }
+      fakeBar.position = "top"
+      fakeBar.vertical = false
+      if (!button.showBarPercentage) throw new Error("Percentage did not return after rotation")
       test.first.openedFromMenu = true
       test.first.open()
       var popup = null
