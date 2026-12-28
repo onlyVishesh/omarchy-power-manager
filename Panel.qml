@@ -104,16 +104,21 @@ Panel {
   readonly property color batteryFillColor: root.bar ? root.bar.foreground : Color.foreground
 
   // ── Config helpers ──
-  function getVal(key, def) {
-    if (!editConfig) return def
+  function readKey(source, key, def) {
+    if (!source) return def
     var parts = key.split('.')
-    var obj = editConfig
+    var obj = source
     for (var i = 0; i < parts.length; i++) {
       if (!obj || obj[parts[i]] === undefined) return def
       obj = obj[parts[i]]
     }
     return obj
   }
+
+  // Unsaved edits in the open panel.
+  function getVal(key, def) { return readKey(editConfig, key, def) }
+  // Settings as last saved with Apply, for anything that acts on the system.
+  function getAppliedVal(key, def) { return readKey(config, key, def) }
 
   function setVal(key, value) {
     var c = JSON.parse(JSON.stringify(editConfig))
@@ -144,7 +149,10 @@ Panel {
   }
 
   // ── Lifecycle ──
-  Component.onCompleted: configReadProc.running = true
+  Component.onCompleted: {
+    configReadProc.running = true
+    stayAwakeProbe.running = true
+  }
 
   onOpenedChanged: {
     if (opened) {
@@ -247,21 +255,57 @@ Panel {
 
   // ── Screen Off After Inactivity ──
   // Only blanks the display; Hyprland's key_press/mouse_move_enables_dpms wakes it on input.
-  readonly property int screenOffMins: root.getVal("screenOff." + currentStateKey + ".afterMinutes", 0)
+  // Reads applied settings, so an unsaved value in the panel never arms the timer.
+  readonly property string appliedStateKey: root.discharging ? (root.batteryFrac <= (root.getAppliedVal("batteryThreshold", 30)/100.0) ? "batteryLow" : "batteryHigh") : "ac"
+  readonly property int screenOffMins: Math.max(0, Number(root.getAppliedVal("screenOff." + appliedStateKey + ".afterMinutes", 0)) || 0)
+  readonly property bool screenOffArmed: screenOffMonitor.enabled
+
+  // Omarchy's Stay Awake is not a compositor inhibitor, so respectInhibitors alone misses it.
+  // Mirror Omarchy's idle service: it toggles this file and watches its directory.
+  readonly property string stayAwakeStateDir: Quickshell.env("HOME") + "/.local/state/omarchy/indicators"
+  readonly property string stayAwakeStatePath: stayAwakeStateDir + "/stay-awake"
+  property bool omarchyStayAwake: true // assume awake until the first probe says otherwise
+  property bool stayAwakeLoaded: false
+
+  Process {
+    id: stayAwakeProbe
+    command: ["sh", "-c", "mkdir -p \"$1\"; [ -e \"$1/stay-awake\" ] && echo yes || echo no", "sh", root.stayAwakeStateDir]
+    stdout: SplitParser {
+      onRead: function(line) {
+        root.omarchyStayAwake = String(line).trim() === "yes"
+        root.stayAwakeLoaded = true
+      }
+    }
+    onExited: stayAwakeWatcher.reload()
+  }
+
+  FileView {
+    id: stayAwakeWatcher
+    path: root.stayAwakeStateDir
+    watchChanges: true
+    printErrors: false
+    onFileChanged: if (!stayAwakeProbe.running) stayAwakeProbe.running = true
+  }
 
   IdleMonitor {
     id: screenOffMonitor
-    enabled: !!root.bar && root.getVal("enabled", true) && root.screenOffMins > 0
+    // Turning Stay Awake on disables the monitor, which drops any countdown in progress.
+    enabled: !!root.bar && root.getAppliedVal("enabled", true) && root.screenOffMins > 0
+             && root.stayAwakeLoaded && !root.omarchyStayAwake
     timeout: Math.max(1, root.screenOffMins) * 60
     respectInhibitors: true
     onIsIdleChanged: {
-      if (!isIdle || screenOffProc.running) return
+      if (!isIdle || !enabled || screenOffProc.running) return
       console.log("SCREEN OFF: idle for", root.screenOffMins, "min, turning display off")
       screenOffProc.running = true
     }
   }
 
-  Process { id: screenOffProc; command: ["omarchy-brightness-display", "off"] }
+  // Re-check the Stay Awake file at the last moment in case it changed after the watcher fired.
+  Process {
+    id: screenOffProc
+    command: ["sh", "-c", "[ -e \"$1\" ] || exec omarchy-brightness-display off", "sh", root.stayAwakeStatePath]
+  }
 
   // ── IPC handlers ──
   IpcHandler {
@@ -280,10 +324,34 @@ Panel {
         try {
           var parsed = JSON.parse(text)
           var merged = Model.mergeWithDefaults(parsed)
+          // Keep unsaved edits if this panel is open with changes of its own.
+          var hasLocalEdits = root.opened && JSON.stringify(root.editConfig) !== JSON.stringify(root.config)
           root.config = merged
-          root.editConfig = JSON.parse(JSON.stringify(merged))
+          if (!hasLocalEdits) root.editConfig = JSON.parse(JSON.stringify(merged))
         } catch(e) {}
       }
+    }
+  }
+
+  // Each screen's bar has its own instance, so reload when any of them saves.
+  FileView {
+    id: configWatcher
+    path: Quickshell.env("HOME") + "/.config/onlyvishesh.power-manager.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      configWatcher.reload()
+      configReloadDebounce.restart()
+    }
+  }
+
+  // The writer truncates before writing; wait for it to finish.
+  Timer {
+    id: configReloadDebounce
+    interval: 250
+    onTriggered: {
+      if (configReadProc.running) restart()
+      else configReadProc.running = true
     }
   }
 
